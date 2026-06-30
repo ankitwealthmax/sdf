@@ -594,6 +594,7 @@ Use the workflow SDK.`,
 		});
 
 		const loadTool = createSkillLoadTool(fileBackedSource);
+		expect(loadTool.description).toContain('do not pass "/", ".", or "./"');
 		expect(loadTool.description).toContain('use filePath only for a linked file path');
 		expect(isZodSchema(loadTool.inputSchema)).toBe(true);
 		if (!isZodSchema(loadTool.inputSchema)) throw new Error('Expected Zod input schema');
@@ -603,6 +604,17 @@ Use the workflow SDK.`,
 				filePath: 'references/guide.md',
 			}).data,
 		).toEqual({ skillId: 'summarize_notes', filePath: 'references/guide.md' });
+
+		await expect(
+			loadTool.handler?.({ skillId: 'summarize_notes', filePath: '/' }, {}),
+		).resolves.toMatchObject({
+			ok: true,
+			success: true,
+			skillId: 'summarize_notes',
+			content: 'Extract decisions.',
+		});
+		expect(loadFile).not.toHaveBeenCalledWith('summarize_notes', '/');
+
 		expect(
 			loadTool.inputSchema.safeParse({ skillId: 'summarize_notes', filePath: '' }).data,
 		).toEqual({
