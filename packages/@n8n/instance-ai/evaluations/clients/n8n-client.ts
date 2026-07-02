@@ -13,8 +13,28 @@ import type {
 	InstanceAiRunDebugResponse,
 	InstanceAiThreadDebugRunsResponse,
 	InstanceAiThreadStatusResponse,
+	InstanceAiEvalSeedDataTable,
+	InstanceAiEvalSeedWorkflow,
 } from '@n8n/api-types';
+import { Agent, setGlobalDispatcher } from 'undici';
 import { z } from 'zod';
+
+// Disable undici's 300s timeouts — mocked eval runs take minutes; the per-request
+// AbortSignal is the real bound. This is process-global: only ever imported by the
+// eval CLI harness — never import into the n8n server or shared runtime code.
+setGlobalDispatcher(new Agent({ headersTimeout: 0, bodyTimeout: 0 }));
+
+// -- Conversation seeding response shapes -------------------------------------
+
+const RestoreThreadEnvelope = z.object({
+	data: z.object({
+		ok: z.literal(true),
+		threadId: z.string(),
+		restored: z.number(),
+		workflowIds: z.array(z.string()),
+		dataTableIds: z.array(z.string()).default([]),
+	}),
+});
 
 // ---------------------------------------------------------------------------
 // Computer-use gateway response shapes (Zod-validated to keep the client
@@ -488,6 +508,26 @@ export class N8nClient {
 			method: 'POST',
 			body: { threadId, credentialIds },
 		});
+	}
+
+	/**
+	 * Seed an existing thread with a previously exported conversation: the
+	 * referenced workflows are recreated (node credentials stripped server-side)
+	 * and the native message log is written verbatim, so the thread continues
+	 * as if the conversation really happened.
+	 * POST /rest/instance-ai/eval/restore-thread
+	 */
+	async restoreThread(
+		threadId: string,
+		messages: Array<Record<string, unknown>>,
+		workflows: InstanceAiEvalSeedWorkflow[],
+		dataTables: InstanceAiEvalSeedDataTable[] = [],
+	): Promise<{ restored: number; workflowIds: string[]; dataTableIds: string[] }> {
+		const result = await this.fetch('/rest/instance-ai/eval/restore-thread', {
+			method: 'POST',
+			body: { threadId, messages, workflows, dataTables },
+		});
+		return RestoreThreadEnvelope.parse(result).data;
 	}
 
 	// -- Data tables ---------------------------------------------------------

@@ -1,3 +1,4 @@
+import type { Mock } from 'vitest';
 import type { LicenseState } from '@n8n/backend-common';
 import type { GlobalConfig, WorkflowsConfig } from '@n8n/config';
 import type {
@@ -11,8 +12,8 @@ import type {
 import { WorkflowEntity, WorkflowHistory } from '@n8n/db';
 import type { Scope } from '@n8n/permissions';
 import type { EntityManager } from '@n8n/typeorm';
-import type { MockProxy } from 'jest-mock-extended';
-import { mock } from 'jest-mock-extended';
+import type { MockProxy } from 'vitest-mock-extended';
+import { mock } from 'vitest-mock-extended';
 import type { IConnections, INode } from 'n8n-workflow';
 
 import type { ActiveWorkflowManager } from '@/active-workflow-manager';
@@ -33,15 +34,15 @@ import { WorkflowService } from '@/workflows/workflow.service';
 import type { WorkflowValidationService } from '@/workflows/workflow-validation.service';
 import * as WorkflowHelpers from '@/workflow-helpers';
 
-jest.mock('@/permissions.ee/check-access');
-jest.mock('@/workflow-helpers');
-jest.mock('@/generic-helpers');
+vi.mock('@/permissions.ee/check-access');
+vi.mock('@/workflow-helpers');
+vi.mock('@/generic-helpers');
 
 describe('WorkflowService', () => {
 	describe('getMany()', () => {
 		let workflowService: WorkflowService;
 		let workflowRepositoryMock: MockProxy<{
-			getManyAndCountWithSharingSubquery: jest.Mock;
+			getManyAndCountWithSharingSubquery: Mock;
 		}>;
 		let roleServiceMock: MockProxy<RoleService>;
 		let webhookServiceMock: MockProxy<WebhookService>;
@@ -91,6 +92,7 @@ describe('WorkflowService', () => {
 				mock(), // licenseState
 				mock(), // projectRepository
 				mock(), // redactionEnforcementService
+				mock(), // workflowPublicationNotifier
 			);
 		});
 
@@ -299,18 +301,20 @@ describe('WorkflowService', () => {
 	});
 
 	describe('update() redactionPolicy scope enforcement', () => {
-		const userHasScopesMock = jest.mocked(userHasScopes);
+		const userHasScopesMock = vi.mocked(userHasScopes);
 		let workflowService: WorkflowService;
 		let workflowFinderServiceMock: MockProxy<WorkflowFinderService>;
+		let workflowHistoryServiceMock: MockProxy<WorkflowHistoryService>;
 		let licenseStateMock: MockProxy<LicenseState>;
 		let redactionEnforcementServiceMock: MockProxy<RedactionEnforcementService>;
 		let workflowRepositoryMock: MockProxy<{
-			update: jest.Mock;
-			findOne: jest.Mock;
+			update: Mock;
+			findOne: Mock;
 		}>;
 
 		beforeEach(() => {
 			workflowFinderServiceMock = mock<WorkflowFinderService>();
+			workflowHistoryServiceMock = mock<WorkflowHistoryService>();
 			workflowRepositoryMock = mock();
 			licenseStateMock = mock<LicenseState>();
 			licenseStateMock.isDataRedactionLicensed.mockReturnValue(true);
@@ -329,7 +333,7 @@ describe('WorkflowService', () => {
 				mock(), // binaryDataService
 				ownershipServiceMock, // ownershipService
 				mock(), // tagService
-				mock(), // workflowHistoryService
+				workflowHistoryServiceMock, // workflowHistoryService
 				mock(), // externalHooks
 				mock(), // activeWorkflowManager
 				mock(), // roleService
@@ -349,12 +353,13 @@ describe('WorkflowService', () => {
 				licenseStateMock, // licenseState
 				mock(), // projectRepository
 				redactionEnforcementServiceMock, // redactionEnforcementService
+				mock(), // workflowPublicationNotifier
 			);
 
-			jest.clearAllMocks();
+			vi.clearAllMocks();
 
 			// Pass settings through removeDefaultValues unchanged
-			jest.mocked(WorkflowHelpers.removeDefaultValues).mockImplementation((settings) => settings);
+			vi.mocked(WorkflowHelpers.removeDefaultValues).mockImplementation((settings) => settings);
 		});
 
 		function setupExistingWorkflow(settings: Record<string, unknown> = {}) {
@@ -436,25 +441,82 @@ describe('WorkflowService', () => {
 			);
 		});
 
-		test('should validate nodeGroups against existing workflow when not in payload', async () => {
+		test('validates the existing nodeGroups (full) when the graph changes but groups are omitted', async () => {
+			const existingNodeGroups = [{ id: 'g1', name: 'Group 1', nodeIds: ['n1'] }];
+			const existingWorkflow = setupExistingWorkflow();
+			existingWorkflow.nodeGroups = existingNodeGroups;
+
+			// The getNodeType callback being passed through is the signal that full checks ran.
+			const getNodeTypeStub = vi.fn();
+			vi.mocked(WorkflowHelpers.makeGetNodeTypeForGrouping).mockReturnValue(getNodeTypeStub);
+
+			// Change the nodes so validation runs; omit nodeGroups so they are backfilled.
+			const changedNodes = [
+				{ id: 'n1', name: 'N1', type: 't', typeVersion: 1, position: [0, 0], parameters: {} },
+			];
+			const user = mock<User>();
+			await workflowService.update(
+				user,
+				{ nodes: changedNodes } as unknown as WorkflowEntity,
+				'workflow-1',
+				{ forceSave: true },
+			);
+
+			expect(WorkflowHelpers.validateWorkflowNodeGroups).toHaveBeenCalledWith(
+				expect.objectContaining({
+					nodes: changedNodes,
+					nodeGroups: existingNodeGroups,
+				}),
+				getNodeTypeStub,
+			);
+		});
+
+		test('skips nodeGroup validation on a metadata-only edit (nodes/connections/groups unchanged)', async () => {
+			const existingWorkflow = setupExistingWorkflow();
+			existingWorkflow.nodeGroups = [{ id: 'g1', name: 'Group 1', nodeIds: ['n1'] }];
+
+			const user = mock<User>();
+			await workflowService.update(
+				user,
+				{ name: 'Renamed workflow' } as unknown as WorkflowEntity,
+				'workflow-1',
+				{ forceSave: true },
+			);
+
+			expect(WorkflowHelpers.validateWorkflowNodeGroups).not.toHaveBeenCalled();
+		});
+
+		test('backfills existing nodeGroups into the saved history version when omitted', async () => {
 			const existingNodeGroups = [{ id: 'g1', name: 'Group 1', nodeIds: ['n1'] }];
 			const existingWorkflow = setupExistingWorkflow();
 			existingWorkflow.nodeGroups = existingNodeGroups;
 
 			const user = mock<User>();
-			await workflowService.update(user, { nodes: [] } as unknown as WorkflowEntity, 'workflow-1', {
-				forceSave: true,
-			});
+			// Change nodes (forces a new version) while omitting nodeGroups.
+			await workflowService.update(
+				user,
+				{
+					nodes: [
+						{ id: 'n1', name: 'N1', type: 't', typeVersion: 1, position: [0, 0], parameters: {} },
+					],
+				} as unknown as WorkflowEntity,
+				'workflow-1',
+				{ forceSave: true },
+			);
 
-			expect(WorkflowHelpers.validateWorkflowNodeGroups).toHaveBeenCalledWith({
-				nodes: [],
-				nodeGroups: existingNodeGroups,
-			});
+			// The history version must record the live (effective) groups, not empty.
+			expect(workflowHistoryServiceMock.saveVersion).toHaveBeenCalledWith(
+				user,
+				expect.objectContaining({ nodeGroups: existingNodeGroups }),
+				'workflow-1',
+				false,
+				'ui',
+			);
 		});
 
 		test('should throw BadRequestError for invalid workflow structure', async () => {
 			setupExistingWorkflow();
-			jest.mocked(WorkflowHelpers.validateWorkflowStructure).mockImplementationOnce(() => {
+			vi.mocked(WorkflowHelpers.validateWorkflowStructure).mockImplementationOnce(() => {
 				throw new BadRequestError('Workflow structure is invalid. nodes[0].position: Required');
 			});
 
@@ -987,19 +1049,20 @@ describe('WorkflowService', () => {
 				mock(), // licenseState
 				mock(), // projectRepository
 				mock(), // redactionEnforcementService
+				mock(), // workflowPublicationNotifier
 			);
 
 			// Bypass validation internals
-			jest
-				.spyOn(workflowService as never, '_detectWebhookConflicts')
-				.mockResolvedValue(undefined as never);
-			jest.spyOn(workflowService as never, '_validateNodes').mockReturnValue(undefined as never);
-			jest
-				.spyOn(workflowService as never, '_validateDynamicCredentials')
-				.mockResolvedValue(undefined as never);
-			jest
-				.spyOn(workflowService as never, '_validateSubWorkflowReferences')
-				.mockResolvedValue(undefined as never);
+			const internals = workflowService as unknown as {
+				_detectWebhookConflicts: () => Promise<void>;
+				_validateNodes: () => void;
+				_validateDynamicCredentials: () => Promise<void>;
+				_validateSubWorkflowReferences: () => Promise<void>;
+			};
+			vi.spyOn(internals, '_detectWebhookConflicts').mockResolvedValue(undefined);
+			vi.spyOn(internals, '_validateNodes').mockReturnValue(undefined);
+			vi.spyOn(internals, '_validateDynamicCredentials').mockResolvedValue(undefined);
+			vi.spyOn(internals, '_validateSubWorkflowReferences').mockResolvedValue(undefined);
 		});
 
 		test('republish blocked by hook leaves previous active version untouched', async () => {
@@ -1049,9 +1112,10 @@ describe('WorkflowService', () => {
 
 			externalHooksMock.run.mockResolvedValue(undefined);
 
-			jest
-				.spyOn(workflowService as never, '_addToActiveWorkflowManager')
-				.mockResolvedValue(undefined as never);
+			vi.spyOn(
+				workflowService as unknown as { _addToActiveWorkflowManager: () => Promise<void> },
+				'_addToActiveWorkflowManager',
+			).mockResolvedValue(undefined);
 
 			const user = mock<User>();
 
@@ -1085,7 +1149,7 @@ describe('WorkflowService', () => {
 
 			const trx = mock<EntityManager>();
 			const managerMock = mock<EntityManager>();
-			(managerMock.transaction as unknown as jest.Mock).mockImplementation(
+			(managerMock.transaction as unknown as Mock).mockImplementation(
 				async (runInTransaction: (entityManager: EntityManager) => Promise<unknown>) =>
 					await runInTransaction(trx),
 			);
@@ -1094,7 +1158,7 @@ describe('WorkflowService', () => {
 				configurable: true,
 			});
 
-			const addToActiveWorkflowManagerSpy = jest.spyOn(
+			const addToActiveWorkflowManagerSpy = vi.spyOn(
 				workflowService as never,
 				'_addToActiveWorkflowManager',
 			);
@@ -1214,6 +1278,7 @@ describe('WorkflowService', () => {
 				mock(), // licenseState
 				mock(), // projectRepository
 				mock(), // redactionEnforcementService
+				mock(), // workflowPublicationNotifier
 			);
 		});
 
