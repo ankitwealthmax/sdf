@@ -313,6 +313,7 @@ describe('GlobalConfig', () => {
 		},
 		instanceAi: {
 			model: 'anthropic/claude-opus-4-8',
+			subAgentModel: 'anthropic/claude-haiku-4-5',
 			modelUrl: '',
 			modelApiKey: '',
 			mcpServers: '',
@@ -320,7 +321,6 @@ describe('GlobalConfig', () => {
 			browserUseEnabled: true,
 			observerMessageTokens: 30_000,
 			reflectorObservationTokens: 40_000,
-			subAgentMaxSteps: 100,
 			sandboxEnabled: false,
 			sandboxProvider: 'n8n-sandbox',
 			sandboxImage: 'daytonaio/sandbox:0.5.0',
