@@ -24,7 +24,6 @@ describe('InstanceAiSettingsService', () => {
 			modelApiKey: '',
 			observerMessageTokens: 30_000,
 			reflectorObservationTokens: 40_000,
-			subAgentMaxSteps: 10,
 			mcpServers: '',
 			sandboxEnabled: false,
 			sandboxProvider: 'n8n-sandbox',
@@ -100,9 +99,6 @@ describe('InstanceAiSettingsService', () => {
 			await expect(service.updateAdminSettings({ searchCredentialId: 'cred-1' })).rejects.toThrow(
 				UnprocessableRequestError,
 			);
-			await expect(service.updateAdminSettings({ subAgentMaxSteps: 50 })).rejects.toThrow(
-				UnprocessableRequestError,
-			);
 			await expect(service.updateAdminSettings({ mcpServers: '[]' })).rejects.toThrow(
 				UnprocessableRequestError,
 			);
@@ -111,7 +107,7 @@ describe('InstanceAiSettingsService', () => {
 		it('should reject env-managed fields even when proxy is enabled', async () => {
 			aiService.isProxyEnabled.mockReturnValue(true);
 
-			await expect(service.updateAdminSettings({ subAgentMaxSteps: 50 })).rejects.toThrow(
+			await expect(service.updateAdminSettings({ mcpServers: '[]' })).rejects.toThrow(
 				UnprocessableRequestError,
 			);
 		});
@@ -152,6 +148,31 @@ describe('InstanceAiSettingsService', () => {
 				unavailableReason:
 					'N8N_SANDBOX_SERVICE_URL is required when Instance AI sandbox provider is n8n-sandbox.',
 			});
+		});
+	});
+
+	describe('resolveSubAgentModel', () => {
+		it('should return the configured sub-agent model slug and bare name', () => {
+			globalConfig.instanceAi.model = 'anthropic/claude-opus-4-8';
+			globalConfig.instanceAi.subAgentModel = 'anthropic/claude-haiku-4-5';
+
+			expect(service.resolveSubAgentModel()).toBe('anthropic/claude-haiku-4-5');
+			expect(service.resolveSubAgentModelName()).toBe('claude-haiku-4-5');
+		});
+
+		it('should return undefined when the sub-agent model is empty', () => {
+			globalConfig.instanceAi.model = 'anthropic/claude-opus-4-8';
+			globalConfig.instanceAi.subAgentModel = '';
+
+			expect(service.resolveSubAgentModel()).toBeUndefined();
+			expect(service.resolveSubAgentModelName()).toBeUndefined();
+		});
+
+		it('should return undefined when the sub-agent model matches the orchestrator model', () => {
+			globalConfig.instanceAi.model = 'anthropic/claude-opus-4-8';
+			globalConfig.instanceAi.subAgentModel = 'anthropic/claude-opus-4-8';
+
+			expect(service.resolveSubAgentModel()).toBeUndefined();
 		});
 	});
 
@@ -330,7 +351,7 @@ describe('InstanceAiSettingsService', () => {
 
 		describe('updateAdminSettings', () => {
 			it('should reject advanced fields on cloud', async () => {
-				await expect(service.updateAdminSettings({ subAgentMaxSteps: 50 })).rejects.toThrow(
+				await expect(service.updateAdminSettings({ mcpServers: '[]' })).rejects.toThrow(
 					UnprocessableRequestError,
 				);
 			});
@@ -342,7 +363,7 @@ describe('InstanceAiSettingsService', () => {
 			});
 
 			it('should include cloud-managed label in error message', async () => {
-				await expect(service.updateAdminSettings({ subAgentMaxSteps: 50 })).rejects.toThrow(
+				await expect(service.updateAdminSettings({ mcpServers: '[]' })).rejects.toThrow(
 					/cloud-managed/,
 				);
 			});

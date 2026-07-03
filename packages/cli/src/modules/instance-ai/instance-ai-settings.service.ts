@@ -77,7 +77,6 @@ const SERVICE_CREDENTIAL_TYPES = [...SANDBOX_CREDENTIAL_TYPES, ...SEARCH_CREDENT
 /** Admin settings stored in DB under ADMIN_SETTINGS_KEY. */
 interface PersistedAdminSettings {
 	enabled?: boolean;
-	subAgentMaxSteps?: number;
 	permissions?: Partial<InstanceAiPermissions>;
 	mcpServers?: string;
 	mcpAccessEnabled?: boolean;
@@ -179,7 +178,6 @@ export class InstanceAiSettingsService {
 		const c = this.config;
 		return {
 			enabled: this.enabled,
-			subAgentMaxSteps: c.subAgentMaxSteps,
 			permissions: { ...this.permissions },
 			mcpServers: c.mcpServers,
 			mcpAccessEnabled: this.mcpAccessEnabled,
@@ -208,7 +206,6 @@ export class InstanceAiSettingsService {
 		const previousMcpServers = c.mcpServers;
 		const previousMcpAccessEnabled = this.mcpAccessEnabled;
 		if (update.enabled !== undefined) this.enabled = update.enabled;
-		if (update.subAgentMaxSteps !== undefined) c.subAgentMaxSteps = update.subAgentMaxSteps;
 		if (update.permissions) {
 			this.permissions = { ...this.permissions, ...update.permissions };
 		}
@@ -464,13 +461,40 @@ export class InstanceAiSettingsService {
 		return prefs.modelName ?? this.extractModelName(this.config.model);
 	}
 
-	/** Resolve the current model configuration for an agent run. */
-	async resolveModelConfig(user: User): Promise<ModelConfig> {
+	/**
+	 * Model slug (provider/model) for delegate sub-agents, or undefined when sub-agents should
+	 * reuse the orchestrator model (empty config or same value as the orchestrator model).
+	 */
+	resolveSubAgentModel(): string | undefined {
+		const subAgentModel = this.config.subAgentModel?.trim();
+		if (!subAgentModel || subAgentModel === this.config.model.trim()) return undefined;
+		return subAgentModel;
+	}
+
+	/** Bare sub-agent model name (e.g. 'claude-haiku-4-5') for proxy routing, or undefined. */
+	resolveSubAgentModelName(): string | undefined {
+		const subAgentModel = this.resolveSubAgentModel();
+		return subAgentModel ? this.extractModelName(subAgentModel) : undefined;
+	}
+
+	/**
+	 * Resolve the current model configuration for an agent run. Pass `modelSlugOverride`
+	 * (provider/model) to resolve a different model through the same credential/env chain —
+	 * used to run delegate sub-agents on a cheaper model.
+	 */
+	async resolveModelConfig(user: User, modelSlugOverride?: string): Promise<ModelConfig> {
 		const prefs = this.readUserPreferences(user);
 		const credentialId = prefs.credentialId ?? null;
+		const overrideModelName = modelSlugOverride
+			? this.extractModelName(modelSlugOverride)
+			: undefined;
+		const envFallback = () =>
+			modelSlugOverride
+				? this.envVarModelConfigForModel(modelSlugOverride)
+				: this.envVarModelConfig();
 
 		if (!credentialId) {
-			return this.envVarModelConfig();
+			return envFallback();
 		}
 
 		const credential = await this.credentialsFinderService.findCredentialForUser(
@@ -480,12 +504,12 @@ export class InstanceAiSettingsService {
 		);
 
 		if (!credential) {
-			return this.envVarModelConfig();
+			return envFallback();
 		}
 
 		const provider = CREDENTIAL_TO_MODEL_PROVIDER[credential.type];
 		if (!provider) {
-			return this.envVarModelConfig();
+			return envFallback();
 		}
 
 		const data = await this.credentialsService.decrypt(credential, true);
@@ -493,7 +517,8 @@ export class InstanceAiSettingsService {
 		const urlField = URL_FIELD_MAP[credential.type];
 		const rawUrl = urlField ? data[urlField] : undefined;
 		const baseUrl = typeof rawUrl === 'string' ? rawUrl : '';
-		const modelName = prefs.modelName ?? this.extractModelName(this.config.model);
+		const modelName =
+			overrideModelName ?? prefs.modelName ?? this.extractModelName(this.config.model);
 		const id: `${string}/${string}` = `${provider}/${modelName}`;
 
 		if (baseUrl) {
@@ -517,7 +542,6 @@ export class InstanceAiSettingsService {
 	 * now follows suit for the initial launch.
 	 */
 	private static readonly MANAGED_ADMIN_FIELDS: readonly string[] = [
-		'subAgentMaxSteps',
 		'mcpServers',
 		'sandboxEnabled',
 		'sandboxProvider',
@@ -623,7 +647,6 @@ export class InstanceAiSettingsService {
 	private applyAdminSettings(persisted: PersistedAdminSettings): void {
 		const c = this.config;
 		if (persisted.enabled !== undefined) this.enabled = persisted.enabled;
-		if (persisted.subAgentMaxSteps !== undefined) c.subAgentMaxSteps = persisted.subAgentMaxSteps;
 		if (persisted.permissions) {
 			this.permissions = {
 				...DEFAULT_INSTANCE_AI_PERMISSIONS,
@@ -658,7 +681,6 @@ export class InstanceAiSettingsService {
 		const c = this.config;
 		const value: PersistedAdminSettings = {
 			enabled: this.enabled,
-			subAgentMaxSteps: c.subAgentMaxSteps,
 			permissions: this.permissions,
 			mcpServers: c.mcpServers,
 			mcpAccessEnabled: this.mcpAccessEnabled,

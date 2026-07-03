@@ -27,10 +27,10 @@ TypeScript code using `@n8n/workflow-sdk` for new workflows and for existing
 saved workflow changes.
 
 This skill runs inside the orchestrator. It does not introduce a separate
-builder agent, delegated handoff, or separate tool allowlist. Use the
+builder agent, or separate tool allowlist. Use the
 orchestrator tools and runtime workspace file tools already available in the
 current turn. If a relevant agent tool or MCP tool is available through tool
-search, use it when it helps complete the build. Do not call `delegate` to build, patch, fix, verify, or update workflows.
+search, use it when it helps complete the build. Workflow building runs in the orchestrator with this skill and `build-workflow`.
 
 For clear new single-workflow requests, write or edit a TypeScript SDK source
 file in the workspace, then build directly with `build-workflow({ filePath })`.
@@ -115,6 +115,28 @@ When mapping downstream fields from an OpenAI node, read
 `knowledge-base/reference/open-ai-output-shape.md` (v2+ text/response uses
 `$json.output[0].content[0].text`; v1 text/message uses `$json.message.content`
 — not `$json.text`).
+
+## Pre-build discovery
+
+Before writing code, the orchestrator may have already run pre-build discovery —
+a `discover-workflow-context` call (nodes, credentials, knowledge base, and type
+definitions). The discovery debrief gives node IDs with discriminators, credential
+availability, and knowledge-base technique bullets as brief bullets, plus the
+relevant node **type definitions verbatim** (selected, not summarized).
+
+When a debrief is in context, use it as authoritative discovery output — the
+verbatim type definitions are the real schema, so build from them directly and do
+not repeat the same `nodes` or `credentials` reads unless the debrief is missing a
+fact you still need.
+
+When no discovery debrief exists, run steps 1–5 of Mandatory Process inline in
+this turn — but only for simple single-service builds or edits that reuse an
+existing `.workflow.ts` file. For a build touching external services or unfamiliar
+nodes (especially two or more external services) with no debrief in context, the
+orchestrator skipped required discovery: stop and let it run
+`discover-workflow-context` first, then resume here with the debrief. Do not call
+`discover-workflow-context` from this skill — pre-build discovery is the
+orchestrator's job before loading `workflow-builder`.
 
 ## Workflow-Level Error Workflows
 
@@ -344,7 +366,7 @@ one-line completion summary so the result is not mistaken for the original ask.
 
 For complex workflows, you may decompose work into supporting sub-workflows and
 a main workflow. This is part of an approved build task, not a reason to call
-`delegate` or create a new plan.
+create a new plan.
 
 Use this pattern when a workflow is large, has reusable chunks, or benefits from
 independent testing. Simple workflows should stay in one workflow.

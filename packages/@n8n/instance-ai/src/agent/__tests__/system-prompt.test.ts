@@ -32,6 +32,19 @@ describe('getSystemPrompt', () => {
 		expect(prompt).not.toContain('## Current Date and Time');
 	});
 
+	describe('delegation routing', () => {
+		it('routes discovery and eval setup away from the generic agent delegate tool', () => {
+			const prompt = getSystemPrompt({});
+
+			expect(prompt).toContain('## Delegation');
+			expect(prompt).toContain(
+				'Pre-build discovery stays on `discover-workflow-context`, not `agent`',
+			);
+			expect(prompt).toContain('Eval setup stays on `eval-setup-with-agent`');
+			expect(prompt).toContain('Workflow building, patching, and running always stays with you');
+		});
+	});
+
 	describe('first visible turn guidance', () => {
 		it('instructs the agent to send a concise sentence before the first tool call', () => {
 			const prompt = getSystemPrompt({});
@@ -164,7 +177,7 @@ describe('getSystemPrompt', () => {
 			expect(prompt).toContain(
 				'never call `data-tables` or `parse-file` without loading `data-table-manager` first',
 			);
-			expect(prompt).toContain('Do not call `create-tasks` or `delegate`');
+			expect(prompt).toContain('Do not call `create-tasks`');
 		});
 
 		it('loads data-table-manager before workflow-builder when tables are involved', () => {
@@ -234,7 +247,7 @@ describe('getSystemPrompt', () => {
 
 			expect(prompt).toContain('needsBrowserSetup=true');
 			expect(prompt).toContain('credential-setup-with-computer-use');
-			expect(prompt).toMatch(/use Computer Use `browser_\*` tools directly \(not `delegate`\)/);
+			expect(prompt).toMatch(/use Computer Use `browser_\*` tools directly/);
 		});
 	});
 
