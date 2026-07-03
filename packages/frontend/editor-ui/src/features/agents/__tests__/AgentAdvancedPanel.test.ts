@@ -3,6 +3,9 @@ import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import type * as VueUse from '@vueuse/core';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import AgentAdvancedPanel from '../components/AgentAdvancedPanel.vue';
 import type { AgentJsonConfig } from '../types';
@@ -35,13 +38,15 @@ const globalStubs = {
 		emits: ['update:modelValue'],
 		template: `
 			<section>
-				<button :disabled="disabled" @click="$emit('update:modelValue', !modelValue)">
-					{{ title }}
+				<button data-testid="agent-advanced-trigger" :disabled="disabled" @click="$emit('update:modelValue', !modelValue)">
+					<slot name="title">{{ title }}</slot>
+					<slot name="actions" />
 				</button>
 				<div v-show="modelValue"><slot /></div>
 			</section>
 		`,
 	},
+	N8nIcon: { template: '<span v-bind="$attrs" />', props: ['icon', 'size'] },
 	N8nText: { template: '<span><slot /></span>' },
 	N8nTooltip: { template: '<div><slot /></div>' },
 	N8nInputNumber2: {
@@ -64,6 +69,11 @@ const globalStubs = {
 			'<button :disabled="disabled" :data-checked="modelValue" @click="$emit(\'update:modelValue\', !modelValue)" />',
 	},
 };
+
+const componentSource = readFileSync(
+	resolve(dirname(fileURLToPath(import.meta.url)), '../components/AgentAdvancedPanel.vue'),
+	'utf8',
+);
 
 function makeConfig(overrides: Partial<AgentJsonConfig> = {}): AgentJsonConfig {
 	return {
@@ -104,6 +114,19 @@ function getWebSearchConfig(changes: Partial<AgentJsonConfig>): WebSearchConfig 
 }
 
 describe('AgentAdvancedPanel', () => {
+	it('renders the collapsible heading and moves the built-in chevron to the end', () => {
+		const wrapper = mount(AgentAdvancedPanel, {
+			props: { config: makeConfig(), collapsible: true },
+			global: { stubs: globalStubs },
+		});
+
+		const title = wrapper.find('[data-testid="agent-advanced-title"]');
+
+		expect(title.text()).toContain('agents.builder.advanced.title');
+		expect(componentSource).toContain('order: 2;');
+		expect(componentSource).toContain('flex: 1;');
+	});
+
 	it('treats sparse native web search config as disabled', async () => {
 		const wrapper = mount(AgentAdvancedPanel, {
 			props: { config: makeConfig() },
