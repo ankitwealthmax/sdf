@@ -1,3 +1,4 @@
+import { reconcileNativeWebSearch } from '@n8n/ai-utilities/agent-config';
 import { extractFromAIParameters } from '@n8n/ai-utilities/fromai-helpers';
 import {
 	AgentJsonConfigSchema,
@@ -117,6 +118,13 @@ export class AgentConfigService {
 		if (!result.valid) {
 			throw new UserError(`Invalid agent config: ${result.error}`);
 		}
+
+		// Reconcile native web-search provider tools with the config's explicit
+		// `webSearch` state. This is the single write path, so the persisted config
+		// always agrees with the read/compose path — the builder tool layers no
+		// longer normalize, which is what let an explicit `webSearch.enabled: false`
+		// get stripped on write and resurrected on read.
+		result.config = reconcileNativeWebSearch(result.config);
 
 		const tasksProvided = result.config.tasks !== undefined;
 		const existingTaskIds = tasksProvided
