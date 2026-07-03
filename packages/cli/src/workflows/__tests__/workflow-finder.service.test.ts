@@ -1,4 +1,9 @@
-import type { FolderRepository, SharedWorkflow, SharedWorkflowRepository } from '@n8n/db';
+import type {
+	FolderRepository,
+	SharedWorkflow,
+	SharedWorkflowRepository,
+	WorkflowRepository,
+} from '@n8n/db';
 import { mock } from 'vitest-mock-extended';
 
 import type { RoleService } from '@/services/role.service';
@@ -17,6 +22,7 @@ function makeService(rows?: FolderRow[]) {
 		sharedWorkflowRepository,
 		mock<FolderRepository>(),
 		mock<RoleService>(),
+		mock<WorkflowRepository>(),
 	);
 	return { service, sharedWorkflowRepository };
 }
