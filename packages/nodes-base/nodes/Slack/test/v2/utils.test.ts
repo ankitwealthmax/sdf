@@ -1,11 +1,132 @@
+import type { IExecuteFunctions, IWebhookFunctions } from 'n8n-workflow';
 import { type MockProxy, mock } from 'vitest-mock-extended';
-import type { IExecuteFunctions } from 'n8n-workflow';
 
+import { verifySignature } from '../../SlackTriggerHelpers';
 import {
 	getTarget,
 	createSendAndWaitMessageBody,
 	toMultiOptionsCsv,
 } from '../../V2/GenericFunctions';
+import { slackSendAndWaitWebhook } from '../../V2/SlackHitlWebhook';
+
+vi.mock('../../SlackTriggerHelpers', () => ({ verifySignature: vi.fn() }));
+
+describe('slackSendAndWaitWebhook', () => {
+	let webhookFns: MockProxy<IWebhookFunctions>;
+
+	beforeEach(() => {
+		webhookFns = mock<IWebhookFunctions>();
+		webhookFns.getCredentials.mockResolvedValue({ signatureSecret: 'shhh' } as any);
+		vi.mocked(verifySignature).mockReset();
+	});
+
+	it('returns approved + responder for a valid Slack interaction', async () => {
+		vi.mocked(verifySignature).mockResolvedValue(true);
+		webhookFns.getRequestObject.mockReturnValue({
+			method: 'POST',
+			headers: { 'x-slack-signature': 'v0=abc' },
+		} as any);
+		// Slack wire format: form-encoded body with the interaction JSON in `payload`.
+		webhookFns.getBodyData.mockReturnValue({
+			payload: JSON.stringify({
+				actions: [{ action_id: 'n8n_hitl_approve', action_ts: '1719900000.123' }],
+				user: { id: 'U1', name: 'Ada' },
+			}),
+		} as any);
+
+		const result = await slackSendAndWaitWebhook.call(webhookFns);
+
+		// users.info fails under the mock, so email is degraded out (id + name only).
+		expect(result).toEqual({
+			webhookResponse: '',
+			workflowData: [
+				[
+					{
+						json: {
+							data: {
+								approved: true,
+								responder: { id: 'U1', name: 'Ada', source: 'slack' },
+								respondedAt: new Date(1719900000.123 * 1000).toISOString(),
+							},
+						},
+					},
+				],
+			],
+		});
+	});
+
+	it('refuses with 401 and no resume when the Slack signature is invalid', async () => {
+		vi.mocked(verifySignature).mockResolvedValue(false);
+		const status = vi.fn().mockReturnThis();
+		const send = vi.fn();
+		webhookFns.getRequestObject.mockReturnValue({
+			method: 'POST',
+			headers: { 'x-slack-signature': 'v0=bad' },
+		} as any);
+		webhookFns.getResponseObject.mockReturnValue({ status, send } as any);
+
+		const result = await slackSendAndWaitWebhook.call(webhookFns);
+
+		expect(status).toHaveBeenCalledWith(401);
+		expect(result).toEqual({ noWebhookResponse: true });
+	});
+
+	it('treats an explicit decline action as not approved (fail closed)', async () => {
+		vi.mocked(verifySignature).mockResolvedValue(true);
+		webhookFns.getRequestObject.mockReturnValue({
+			method: 'POST',
+			headers: { 'x-slack-signature': 'v0=abc' },
+		} as any);
+		webhookFns.getBodyData.mockReturnValue({
+			payload: JSON.stringify({
+				actions: [{ action_id: 'n8n_hitl_decline' }],
+				user: { id: 'U1' },
+			}),
+		} as any);
+
+		const result = await slackSendAndWaitWebhook.call(webhookFns);
+
+		expect((result as any).workflowData[0][0].json.data.approved).toBe(false);
+	});
+
+	it('accepts a body that is already the parsed interaction object (no payload field)', async () => {
+		vi.mocked(verifySignature).mockResolvedValue(true);
+		webhookFns.getRequestObject.mockReturnValue({
+			method: 'POST',
+			headers: { 'x-slack-signature': 'v0=abc' },
+		} as any);
+		webhookFns.getBodyData.mockReturnValue({
+			actions: [{ action_id: 'n8n_hitl_approve' }],
+			user: { id: 'U1' },
+		} as any);
+
+		const result = await slackSendAndWaitWebhook.call(webhookFns);
+
+		// No action_ts in the payload, so respondedAt falls back to receipt time.
+		expect((result as any).workflowData[0][0].json.data).toEqual({
+			approved: true,
+			responder: { id: 'U1', source: 'slack' },
+			respondedAt: expect.any(String),
+		});
+	});
+
+	it('refuses (no resume, verify not attempted) when no signing secret is configured', async () => {
+		vi.mocked(verifySignature).mockResolvedValue(true);
+		webhookFns.getCredentials.mockResolvedValue({} as any);
+		const status = vi.fn().mockReturnThis();
+		webhookFns.getRequestObject.mockReturnValue({
+			method: 'POST',
+			headers: { 'x-slack-signature': 'v0=abc' },
+		} as any);
+		webhookFns.getResponseObject.mockReturnValue({ status, send: vi.fn() } as any);
+
+		const result = await slackSendAndWaitWebhook.call(webhookFns);
+
+		expect(status).toHaveBeenCalledWith(401);
+		expect(result).toEqual({ noWebhookResponse: true });
+		expect(verifySignature).not.toHaveBeenCalled();
+	});
+});
 
 describe('Slack Utility Functions', () => {
 	let mockExecuteFunctions: MockProxy<IExecuteFunctions>;
@@ -123,6 +244,75 @@ describe('Slack Utility Functions', () => {
 				],
 				channel: 'channelID',
 			});
+		});
+
+		it('uses interactive buttons (action_id + value, no url) when captureResponder is enabled', () => {
+			mockExecuteFunctions.getNode.mockReturnValue({
+				name: 'Slack',
+				id: 'node-1',
+				typeVersion: 2.3,
+			} as any);
+			mockExecuteFunctions.getExecutionId.mockReturnValue('exec-1');
+			mockExecuteFunctions.getSignedResumeUrl.mockReturnValue(
+				'http://localhost/waiting-webhook/exec-1/node-1?approved=true&signature=abc',
+			);
+			mockExecuteFunctions.getNodeParameter.mockImplementation((name: string) => {
+				const params: Record<string, any> = {
+					select: 'channel',
+					channelId: 'channelID',
+					message: 'message',
+					subject: 'subject',
+					'approvalOptions.values': {},
+					responseType: 'approval',
+					captureResponder: true,
+					options: {},
+				};
+				return params[name];
+			});
+
+			const body = createSendAndWaitMessageBody(mockExecuteFunctions);
+			const actions = body.blocks.find((b) => b.type === 'actions') as { elements: any[] };
+
+			expect(actions.elements).toHaveLength(1);
+			expect(actions.elements[0]).toMatchObject({
+				type: 'button',
+				action_id: 'n8n_hitl_approve',
+				value: JSON.stringify({ executionId: 'exec-1', nodeId: 'node-1' }),
+			});
+			// Interactive buttons must not carry a url (that would render a plain link button).
+			expect(actions.elements[0].url).toBeUndefined();
+		});
+
+		it('ignores captureResponder for non-approval response types (keeps the link button)', () => {
+			mockExecuteFunctions.getNode.mockReturnValue({
+				name: 'Slack',
+				id: 'node-1',
+				typeVersion: 2.3,
+			} as any);
+			mockExecuteFunctions.getExecutionId.mockReturnValue('exec-1');
+			mockExecuteFunctions.getSignedResumeUrl.mockReturnValue(
+				'http://localhost/waiting-webhook/exec-1/node-1?approved=true&signature=abc',
+			);
+			mockExecuteFunctions.getNodeParameter.mockImplementation((name: string) => {
+				const params: Record<string, any> = {
+					select: 'channel',
+					channelId: 'channelID',
+					message: 'message',
+					subject: 'subject',
+					'approvalOptions.values': {},
+					responseType: 'freeText',
+					captureResponder: true,
+					options: {},
+				};
+				return params[name];
+			});
+
+			const body = createSendAndWaitMessageBody(mockExecuteFunctions);
+			const actions = body.blocks.find((b) => b.type === 'actions') as { elements: any[] };
+
+			// Free Text must keep the plain link button so the form can be opened.
+			expect(actions.elements[0].url).toBeDefined();
+			expect(actions.elements[0].action_id).toBeUndefined();
 		});
 
 		it('should create message with double buttons - pre 2.3 plain_text', () => {
