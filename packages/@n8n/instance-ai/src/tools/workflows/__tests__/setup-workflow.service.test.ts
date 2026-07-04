@@ -395,6 +395,109 @@ describe('buildSetupRequests', () => {
 		expect(result[0].isAutoApplied).toBeFalsy();
 	});
 
+	it('auto-applies the n8n Connect credential when no stored one exists and the type is gateway-supported', async () => {
+		(context.credentialService.list as Mock).mockResolvedValue([]);
+		(
+			context.credentialService as unknown as { isAiGatewayCredentialType: Mock }
+		).isAiGatewayCredentialType = vi.fn().mockResolvedValue(true);
+
+		const node = makeNode();
+		const result = await buildSetupRequests(context, node);
+
+		expect(result[0].isAutoApplied).toBe(true);
+		expect(result[0].node.credentials?.slackApi).toEqual({
+			id: null,
+			name: 'n8n Connect',
+			__aiGatewayManaged: true,
+		});
+	});
+
+	it('does not fire the n8n Connect auto-apply when the type is not gateway-supported', async () => {
+		(context.credentialService.list as Mock).mockResolvedValue([]);
+		(
+			context.credentialService as unknown as { isAiGatewayCredentialType: Mock }
+		).isAiGatewayCredentialType = vi.fn().mockResolvedValue(false);
+
+		const node = makeNode();
+		const result = await buildSetupRequests(context, node);
+
+		expect(result[0].isAutoApplied).toBeFalsy();
+		expect(result[0].node.credentials?.slackApi).toBeUndefined();
+	});
+
+	it('prefers n8n Connect over a stored credential when the type is gateway-supported', async () => {
+		(context.credentialService.list as Mock).mockResolvedValue([
+			{ id: 'cred-1', name: 'My Slack', updatedAt: '2025-01-01T00:00:00.000Z' },
+		]);
+		(
+			context.credentialService as unknown as { isAiGatewayCredentialType: Mock }
+		).isAiGatewayCredentialType = vi.fn().mockResolvedValue(true);
+
+		const node = makeNode();
+		const result = await buildSetupRequests(context, node);
+
+		expect(result[0].isAutoApplied).toBe(true);
+		expect(result[0].node.credentials?.slackApi).toEqual({
+			id: null,
+			name: 'n8n Connect',
+			__aiGatewayManaged: true,
+		});
+	});
+
+	it('respects an explicit stored credential on the node even when gateway supports the type', async () => {
+		(context.credentialService.list as Mock).mockResolvedValue([
+			{ id: 'cred-1', name: 'My Slack', updatedAt: '2025-01-01T00:00:00.000Z' },
+		]);
+		(
+			context.credentialService as unknown as { isAiGatewayCredentialType: Mock }
+		).isAiGatewayCredentialType = vi.fn().mockResolvedValue(true);
+
+		const node = makeNode({
+			credentials: { slackApi: { id: 'cred-1', name: 'My Slack' } },
+		});
+		const result = await buildSetupRequests(context, node);
+
+		expect(result[0].isAutoApplied).toBeFalsy();
+		expect(result[0].node.credentials?.slackApi).toEqual({
+			id: 'cred-1',
+			name: 'My Slack',
+		});
+	});
+
+	it('emits instance_ai_gateway_credential_applied with source=auto on rule-3 auto-apply', async () => {
+		const track = vi.fn();
+		(context.credentialService.list as Mock).mockResolvedValue([]);
+		(
+			context.credentialService as unknown as { isAiGatewayCredentialType: Mock }
+		).isAiGatewayCredentialType = vi.fn().mockResolvedValue(true);
+		(context as unknown as { trackTelemetry: Mock }).trackTelemetry = track;
+
+		await buildSetupRequests(context, makeNode());
+
+		expect(track).toHaveBeenCalledWith('instance_ai_gateway_credential_applied', {
+			credentialType: 'slackApi',
+			source: 'auto',
+		});
+	});
+
+	it('emits gateway_credential_applied when a stored credential exists for the type but the node has none assigned', async () => {
+		const track = vi.fn();
+		(context.credentialService.list as Mock).mockResolvedValue([
+			{ id: 'cred-1', name: 'My Slack', updatedAt: '2025-01-01T00:00:00.000Z' },
+		]);
+		(
+			context.credentialService as unknown as { isAiGatewayCredentialType: Mock }
+		).isAiGatewayCredentialType = vi.fn().mockResolvedValue(true);
+		(context as unknown as { trackTelemetry: Mock }).trackTelemetry = track;
+
+		await buildSetupRequests(context, makeNode());
+
+		expect(track).toHaveBeenCalledWith('instance_ai_gateway_credential_applied', {
+			credentialType: 'slackApi',
+			source: 'auto',
+		});
+	});
+
 	it('uses credential cache to avoid duplicate fetches', async () => {
 		(context.credentialService.list as Mock).mockResolvedValue([
 			{ id: 'cred-1', name: 'My Slack', updatedAt: '2025-01-01T00:00:00.000Z' },
